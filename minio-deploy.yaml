@@ -1,0 +1,154 @@
+---
+# Namespace (optional - use if not using kubeflow namespace)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubeflow
+
+---
+# PersistentVolumeClaim for MinIO storage
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: minio-pvc
+  namespace: kubeflow
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi
+  # Uncomment and adjust if you have a specific storage class
+  storageClassName: manual
+
+---
+# MinIO Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minio
+  namespace: kubeflow
+  labels:
+    app: minio
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: minio
+  template:
+    metadata:
+      labels:
+        app: minio
+    spec:
+      containers:
+      - name: minio
+        image: minio/minio:latest
+        args:
+        - server
+        - /data
+        - --console-address
+        - ":9001"
+        env:
+        - name: MINIO_ROOT_USER
+          value: "minio"
+        - name: MINIO_ROOT_PASSWORD
+          value: "minio123"
+        ports:
+        - containerPort: 9000
+          name: api
+        - containerPort: 9001
+          name: console
+        volumeMounts:
+        - name: storage
+          mountPath: /data
+        livenessProbe:
+          httpGet:
+            path: /minio/health/live
+            port: 9000
+          initialDelaySeconds: 30
+          periodSeconds: 20
+        readinessProbe:
+          httpGet:
+            path: /minio/health/ready
+            port: 9000
+          initialDelaySeconds: 30
+          periodSeconds: 20
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "1000m"
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: minio-pvc
+
+---
+# MinIO Service (API)
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio-service
+  namespace: kubeflow
+  labels:
+    app: minio
+spec:
+  type: ClusterIP
+  ports:
+  - port: 9000
+    targetPort: 9000
+    protocol: TCP
+    name: api
+  selector:
+    app: minio
+
+---
+# MinIO Console Service (Web UI)
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio-console
+  namespace: kubeflow
+  labels:
+    app: minio
+spec:
+  type: NodePort  # Change to LoadBalancer if you have external LB
+  ports:
+  - port: 9001
+    targetPort: 9001
+    protocol: TCP
+    name: console
+    nodePort: 30001  # Access via http://<node-ip>:30001
+  selector:
+    app: minio
+
+# ---
+# # Optional: Ingress for MinIO Console (if you have ingress controller)
+# apiVersion: networking.k8s.io/v1
+# kind: Ingress
+# metadata:
+#   name: minio-ingress
+#   namespace: kubeflow
+#   annotations:
+#     nginx.ingress.kubernetes.io/rewrite-target: /
+#     # Add other annotations based on your ingress controller
+# spec:
+#   ingressClassName: nginx  # Adjust based on your ingress class
+#   rules:
+#   - host: minio.your-domain.com  # Change to your domain
+#     http:
+#       paths:
+#       - path: /
+#         pathType: Prefix
+#         backend:
+#           service:
+#             name: minio-console
+#             port:
+#               number: 9001
+#   # Uncomment for TLS
+#   # tls:
+#   # - hosts:
+#   #   - minio.your-domain.com
+#   #   secretName: minio-tls-secret
